@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>b:con Feldtest</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#3b2a1a">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f4ece0,#1d1610);--ink:light-dark(#2a1d12,#f1e6d6);--mut:light-dark(#7a6450,#b39d86);--box:light-dark(#fffaf2,#2a2018);--ok:#2f7d32;--warn:#b26a00;--bad:#b3261e;--acc:#8a5a2b}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif}
+header{padding:14px 16px 6px}h1{font-size:22px;margin:0}
+.tabs{display:flex;gap:6px;padding:6px 12px}
+.tabs button{flex:1}
+section{padding:8px 12px 16px;display:none}section.on{display:block}
+.box{background:var(--box);border-radius:12px;padding:12px;margin:8px 0}
+button{font:inherit;min-height:44px;padding:0 14px;border-radius:10px;border:1px solid var(--acc);background:var(--box);color:var(--ink)}
+button.p{background:var(--acc);color:#fff}button.sel{background:var(--acc);color:#fff}
+input,select{font:16px system-ui;min-height:44px;width:100%;padding:0 10px;border-radius:10px;border:1px solid var(--mut);background:var(--box);color:var(--ink)}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}.row>*{flex:1 1 140px}
+.big{font-size:34px;font-weight:700;line-height:1.1}
+.mut{color:var(--mut);font-size:14px}
+.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.grid div{background:var(--bg);border-radius:8px;padding:8px}
+.grid b{display:block;font-size:20px}
+pre{white-space:pre-wrap;word-break:break-word;font:12px/1.35 ui-monospace,monospace;max-height:45vh;overflow:auto;background:var(--bg);padding:8px;border-radius:8px;margin:0}
+</style>
+</head>
+<body>
+<header><h1>b:con Feldtest</h1><div class="mut">Relay von unterwegs prüfen · T-Beam per Bluetooth mitlesen</div></header>
+<div class="tabs"><button id="tR" class="sel">Relay</button><button id="tB">T-Beam</button><button id="tL">Protokoll</button></div>
+
+<section id="sR" class="on">
+ <div class="box">
+  <label class="mut" for="url">Relay-Adresse (wss://…)</label>
+  <input id="url" placeholder="wss://[…]/ oder wss://name/" autocomplete="off" spellcheck="false">
+  <div class="row"><button class="p" id="rGo">Einmal prüfen</button><button id="rAuto">Alle 60 s</button></div>
+  <div id="rStat" class="big">–</div>
+  <div class="grid" style="margin-top:8px">
+   <div><span class="mut">Verbindung</span><b id="rOpen">–</b></div>
+   <div><span class="mut">bis EOSE</span><b id="rEose">–</b></div>
+   <div><span class="mut">Events</span><b id="rEv">–</b></div>
+   <div><span class="mut">NIP-42 AUTH</span><b id="rAuth">–</b></div>
+  </div>
+  <div class="mut" id="rInfo" style="margin-top:8px"></div>
+ </div>
+ <div class="mut">Hinweis: Aus einer HTTPS-Seite heraus geht nur wss://, kein ws://. Für den Außentest WLAN aus, mobile Daten an (IPv6 nötig).</div>
+</section>
+
+<section id="sB">
+ <div class="box">
+  <div class="row"><button class="p" id="bGo">T-Beam verbinden</button><button id="bOff">Trennen</button></div>
+  <div id="bStat" class="big">nicht verbunden</div>
+  <div class="mut" id="bNode"></div>
+ </div>
+ <div class="box"><div class="mut">Letzte Antwort vom Dach (A)</div>
+  <div class="grid" style="margin-top:6px">
+   <div><span class="mut">SNR</span><b id="aSnr">–</b></div>
+   <div><span class="mut">RSSI</span><b id="aRssi">–</b></div>
+   <div><span class="mut">vor</span><b id="aAge">–</b></div>
+   <div><span class="mut">Antworten</span><b id="aCnt">0</b></div>
+  </div>
+  <div class="mut" id="aTxt" style="margin-top:6px"></div>
+ </div>
+ <div class="box"><div class="mut">Eigene Messzeile (T-Beam)</div>
+  <div id="mTxt" style="font:14px ui-monospace,monospace;word-break:break-all">–</div>
+  <div class="mut" id="mPos" style="margin-top:6px"></div>
+ </div>
+ <div class="mut">Braucht Chrome auf Android (Web Bluetooth). Bluetooth am T-Beam muss an sein.</div>
+</section>
+
+<section id="sL">
+ <div class="row"><button id="lCopy">Kopieren</button><button id="lClr">Leeren</button></div>
+ <pre id="log"></pre>
+</section>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const store={get(k,d){try{return localStorage.getItem(k)??d}catch(e){return d}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
+const zeit=()=>new Date().toLocaleTimeString('de-DE');
+let LOG=store.get('fl_log','');
+function log(t){LOG=(zeit()+' '+t+'\n'+LOG).slice(0,60000);$('log').textContent=LOG;store.set('fl_log',LOG)}
+$('log').textContent=LOG;
+for(const [b,s] of [['tR','sR'],['tB','sB'],['tL','sL']])$(b).onclick=()=>{for(const x of ['sR','sB','sL'])$(x).classList.toggle('on',x===s);for(const x of ['tR','tB','tL'])$(x).classList.toggle('sel',x===b)};
+$('lCopy').onclick=()=>navigator.clipboard?.writeText(LOG).catch(()=>{});
+$('lClr').onclick=()=>{LOG='';$('log').textContent='';store.set('fl_log','')};
+
+/* ---------- Relay ---------- */
+$('url').value=store.get('fl_url','');
+let auto=null,lauf=false;
+function stat(t,c){const e=$('rStat');e.textContent=t;e.className='big '+(c||'')}
+function relayTest(){
+ if(lauf)return;const url=$('url').value.trim();store.set('fl_url',url);
+ if(!/^wss?:\/\//.test(url)){stat('Adresse fehlt','warn');return}
+ lauf=true;stat('verbinde …');for(const k of ['rOpen','rEose','rEv','rAuth'])$(k).textContent='–';
+ const t0=performance.now();let ev=0,kinds={},fertig=false,tOpen=0;
+ let ws;try{ws=new WebSocket(url)}catch(e){stat('Fehler','bad');log('Relay: '+e.message);lauf=false;return}
+ const tm=setTimeout(()=>ende('Zeitüberschreitung','bad'),12000);
+ function ende(t,c){if(fertig)return;fertig=true;clearTimeout(tm);try{ws.close()}catch(e){}stat(t,c);lauf=false;
+  const k=Object.entries(kinds).map(([a,b])=>a+'×'+b).join(' ');
+  log('Relay '+t+' | open '+(tOpen?tOpen+' ms':'–')+' | Events '+ev+(k?' ('+k+')':'')+' | '+(navigator.onLine?'online':'offline'))}
+ ws.onopen=()=>{tOpen=Math.round(performance.now()-t0);$('rOpen').textContent=tOpen+' ms';ws.send(JSON.stringify(['REQ','ft',{limit:5}]))};
+ ws.onerror=()=>ende('nicht erreichbar','bad');
+ ws.onclose=e=>{if(!fertig)ende('getrennt ('+e.code+')','bad')};
+ ws.onmessage=m=>{let d;try{d=JSON.parse(m.data)}catch(e){return}
+  if(d[0]==='AUTH')$('rAuth').textContent='ja';
+  else if(d[0]==='EVENT'){ev++;kinds[d[2].kind]=(kinds[d[2].kind]||0)+1;$('rEv').textContent=ev}
+  else if(d[0]==='EOSE'){$('rEose').textContent=Math.round(performance.now()-t0)+' ms';if($('rAuth').textContent==='–')$('rAuth').textContent='nein';ende('erreichbar','ok')}
+  else if(d[0]==='CLOSED'||d[0]==='NOTICE'){$('rInfo').textContent=d[0]+': '+(d[2]||d[1]);ende('antwortet ('+d[0]+')','warn')}};
+ const http=url.replace(/^ws/,'http');
+ fetch(http,{headers:{Accept:'application/nostr+json'}}).then(r=>r.json()).then(j=>{$('rInfo').textContent=(j.name||'')+' – '+(j.software||j.description||'').slice(0,90)}).catch(()=>{});
+}
+$('rGo').onclick=relayTest;
+$('rAuto').onclick=()=>{if(auto){clearInterval(auto);auto=null;$('rAuto').classList.remove('sel');$('rAuto').textContent='Alle 60 s'}else{relayTest();auto=setInterval(relayTest,60000);$('rAuto').classList.add('sel');$('rAuto').textContent='Automatik aus'}};
+
+/* ---------- Protobuf (nur Lesen, minimal) ---------- */
+function pb(buf){const f={};let i=0;const dv=new DataView(buf.buffer,buf.byteOffset,buf.byteLength);
+ function vi(){let r=0n,s=0n;for(;;){const b=buf[i++];r|=BigInt(b&127)<<s;if(!(b&128))break;s+=7n}return r}
+ while(i<buf.length){const key=Number(vi()),n=key>>3,w=key&7;let v;
+  if(w===0)v=vi();else if(w===1){v=dv.getFloat64(i,true);i+=8}
+  else if(w===2){const l=Number(vi());v=buf.subarray(i,i+l);i+=l}
+  else if(w===5){v={u:dv.getUint32(i,true),s:dv.getInt32(i,true),f:dv.getFloat32(i,true)};i+=4}else break;
+  (f[n]=f[n]||[]).push(v)}return f}
+const g=(f,n)=>f[n]?.[0];
+const i32=v=>v===undefined?undefined:Number(BigInt.asIntN(32,v));
+const hex=n=>'!'+(n>>>0).toString(16).padStart(8,'0');
+
+/* ---------- T-Beam über BLE (Meshtastic) ---------- */
+const SVC='6ba1b218-15a8-461f-9fa8-5dcae273eafd',TO='f75c76d2-129e-4dad-a1dd-7866124401e7',FROM='2c55e69e-4993-11ed-b878-0242ac120002',NUM='ed9da18c-a800-4f66-a670-aa7547e34453';
+let dev=null,cTo,cFrom,cNum,meinNode=0,lesend=false,aZahl=0,aZeit=0;
+function bstat(t,c){const e=$('bStat');e.textContent=t;e.className='big '+(c||'')}
+async function leeren(){if(lesend||!cFrom)return;lesend=true;
+ try{for(let k=0;k<200;k++){const v=await cFrom.readValue();if(!v.byteLength)break;fromRadio(new Uint8Array(v.buffer))}}catch(e){log('BLE lesen: '+e.message)}
+ lesend=false}
+function fromRadio(b){const f=pb(b);
+ if(f[3]){const mi=pb(g(f,3));meinNode=Number(g(mi,1)||0);$('bNode').textContent='Knoten '+hex(meinNode)}
+ if(f[2])paket(pb(g(f,2)));
+ if(f[6]){const lr=pb(g(f,6));const t=g(lr,1);if(t)log('TB: '+new TextDecoder().decode(t))}}
+function paket(p){const von=g(p,1)?.u>>>0,d=g(p,4);if(!d)return;const dd=pb(d);const port=Number(g(dd,1)||0),pl=g(dd,2)||new Uint8Array();
+ const snr=g(p,8)?.f,rssi=i32(g(p,12));
+ if(port===256||port===1){const t=new TextDecoder().decode(pl);
+  if(von===meinNode||t.startsWith('M ')){$('mTxt').textContent=t;log('Mess '+t)}
+  else{aZahl++;aZeit=Date.now();$('aCnt').textContent=aZahl;$('aSnr').textContent=snr!==undefined?snr.toFixed(1)+' dB':'–';$('aRssi').textContent=rssi!==undefined?rssi+' dBm':'–';$('aTxt').textContent=hex(von)+': '+t.slice(0,80);
+   log('Antw '+hex(von)+' snr '+(snr??'–')+' rssi '+(rssi??'–')+' '+t.slice(0,80))}}
+ else if(port===3){const q=pb(pl);const la=g(q,1)?.s,lo=g(q,2)?.s,alt=i32(g(q,3)),v=g(q,15),sat=g(q,19);
+  if(la!==undefined){const s=(la/1e7).toFixed(5)+' '+(lo/1e7).toFixed(5)+' · '+(alt??'–')+' m'+(v!==undefined?' · '+v+' m/s':'')+(sat!==undefined?' · '+sat+' Sat':'');
+   if(von===meinNode)$('mPos').textContent='GPS '+s;log('Pos '+hex(von)+' '+s)}}}
+async function verbinden(){
+ if(!navigator.bluetooth){bstat('kein Web Bluetooth','bad');return}
+ try{bstat('suche …');dev=await navigator.bluetooth.requestDevice({filters:[{services:[SVC]}]});
+  dev.addEventListener('gattserverdisconnected',()=>{bstat('getrennt','warn');log('BLE getrennt')});
+  const srv=await dev.gatt.connect();const s=await srv.getPrimaryService(SVC);
+  cTo=await s.getCharacteristic(TO);cFrom=await s.getCharacteristic(FROM);cNum=await s.getCharacteristic(NUM);
+  const id=(Math.random()*0xffffffff)>>>0;const want=[0x18];let x=id;while(x>127){want.push((x&127)|128);x>>>=7}want.push(x);
+  await cTo.writeValue(new Uint8Array(want));
+  await cNum.startNotifications();cNum.addEventListener('characteristicvaluechanged',leeren);
+  bstat('verbunden','ok');log('BLE verbunden: '+(dev.name||'?'));await leeren();
+ }catch(e){bstat('Fehler','bad');log('BLE: '+e.message)}}
+$('bGo').onclick=verbinden;
+$('bOff').onclick=()=>{try{dev?.gatt.disconnect()}catch(e){}};
+setInterval(()=>{if(aZeit)$('aAge').textContent=Math.round((Date.now()-aZeit)/1000)+' s'},1000);
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+}
+</script>
+</body>
+</html>
