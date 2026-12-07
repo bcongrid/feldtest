@@ -76,6 +76,8 @@ pre{white-space:pre-wrap;word-break:break-word;font:12px/1.35 ui-monospace,monos
   <label class="mut" for="kw">Messkennwort</label>
   <input id="kw" type="password" autocomplete="off" spellcheck="false" placeholder="kommt per Link (#k=…) oder hier eintragen">
   <div class="row"><button id="lvGo">Weitergabe an</button><button id="lvNeu">Neuer Messlauf</button></div>
+  <div class="row"><button class="p" id="lbGo">Logbuch hochladen</button></div>
+  <div class="mut" id="lbStat"></div>
   <div class="grid">
    <div><span class="mut">Relay</span><b id="lvStat">aus</b></div>
    <div><span class="mut">gesendet / wartet</span><b id="lvZahl">0 / 0</b></div>
@@ -147,12 +149,13 @@ const SVC='6ba1b218-15a8-461f-9fa8-5dcae273eafd',TO='f75c76d2-129e-4dad-a1dd-786
 let absicht=false,dev=null,cTo,cFrom,cNum,meinNode=0,lesend=false,aZahl=0,aZeit=0;
 function bstat(t,c){const e=$('bStat');e.textContent=t;e.className='big '+(c||'')}
 async function leeren(){if(lesend||!cFrom)return;lesend=true;
- try{for(let k=0;k<200;k++){const v=await cFrom.readValue();if(!v.byteLength)break;fromRadio(new Uint8Array(v.buffer))}}catch(e){log('BLE lesen: '+e.message)}
+ try{for(let k=0,leer=0;k<400;k++){const v=await cFrom.readValue();if(!v.byteLength){if(xmLauf&&leer++<6){await new Promise(r=>setTimeout(r,40));continue}break}leer=0;await fromRadio(new Uint8Array(v.buffer))}}catch(e){log('BLE lesen: '+e.message)}
  lesend=false}
 function fromRadio(b){const f=pb(b);
  if(f[3]){const mi=pb(g(f,3));meinNode=Number(g(mi,1)||0);$('bNode').textContent='Knoten '+hex(meinNode)}
  if(f[2])paket(pb(g(f,2)));
- if(f[6]){const lr=pb(g(f,6));const t=g(lr,1);if(t)log('TB: '+new TextDecoder().decode(t))}}
+ if(f[6]){const lr=pb(g(f,6));const t=g(lr,1);if(t)log('TB: '+new TextDecoder().decode(t))}
+ if(f[12])return xmEmpfang(pb(g(f,12)))}
 function paket(p){const von=g(p,1)?.u>>>0,d=g(p,4);if(!d)return;const dd=pb(d);const port=Number(g(dd,1)||0),pl=g(dd,2)||new Uint8Array();
  const snr=g(p,8)?.f,rssi=i32(g(p,12));
  if(port===256||port===1){const t=new TextDecoder().decode(pl);
@@ -219,7 +222,7 @@ let lvAn=store.get('lv_an','0')==='1',lvWs=null,lvOk=0,lvQ=[];try{lvQ=JSON.parse
 function lvMerk(){store.set('lv_q',JSON.stringify(lvQ));$('lvZahl').textContent=lvOk+' / '+lvQ.length}
 function lvZeig(){lvMerk();$('lvGo').textContent=lvAn?'Weitergabe aus':'Weitergabe an';$('lvGo').classList.toggle('sel',lvAn);if(!lvAn)$('lvStat').textContent='aus'}
 function lvSchicken(){if(lvWs&&lvWs.readyState===1)for(const e of lvQ.slice(0,40))lvWs.send(JSON.stringify(['EVENT',e]))}
-function lvVerbinden(){if(!lvAn||lvWs)return;const url=$('url').value.trim();
+function lvVerbinden(){if((!lvAn&&!lvQ.length)||lvWs)return;const url=$('url').value.trim();
  if(!/^wss:\/\//.test(url)){$('lvStat').textContent='wss fehlt';$('lvInfo').textContent='Im Reiter Relay eine wss://-Adresse eintragen';return}
  $('lvStat').textContent='verbinde …';const w=new WebSocket(url);lvWs=w;
  w.onopen=()=>{$('lvStat').textContent='verbunden';$('lvStat').className='ok';lvSchicken()};
@@ -229,7 +232,7 @@ function lvVerbinden(){if(!lvAn||lvWs)return;const url=$('url').value.trim();
    if(d[2]){lvQ.splice(i,1);lvOk++}else if(/^(invalid|blocked|restricted)/.test(msg)){lvQ.splice(i,1);$('lvInfo').textContent='Relay lehnt ab: '+msg;log('Live abgelehnt: '+msg)}
    else if(/^auth-required/.test(msg))setTimeout(lvSchicken,2000);
    lvMerk()}};
- w.onclose=()=>{lvWs=null;$('lvStat').className='';$('lvStat').textContent=lvAn?'getrennt, neu in 10 s':'aus';if(lvAn)setTimeout(lvVerbinden,10000)};
+ w.onclose=()=>{lvWs=null;$('lvStat').className='';$('lvStat').textContent=lvAn?'getrennt, neu in 10 s':'aus';if(lvAn||lvQ.length)setTimeout(lvVerbinden,10000)};
  w.onerror=()=>{try{w.close()}catch(e){}}}
 async function eigeneZeile(t){const f=t.split(' ');const ts=+f[1],nr=(f[4]||'').replace(/^n/,''),lat=+f[5],sat=+f[9];
  $('mTxt').textContent=t.slice(t.indexOf('M '));$('mVor').textContent=new Date(ts*1000).toLocaleTimeString('de-DE');
@@ -240,6 +243,43 @@ async function eigeneZeile(t){const f=t.split(' ');const ts=+f[1],nr=(f[4]||'').
   if(lvWs&&lvWs.readyState===1)lvWs.send(JSON.stringify(['EVENT',ev]));else lvVerbinden()}catch(e){log('Live: '+e.message)}}
 $('lvGo').onclick=()=>{lvAn=!lvAn;store.set('lv_an',lvAn?'1':'0');lvZeig();if(lvAn)lvVerbinden();else try{lvWs?.close()}catch(e){}};
 $('lvNeu').onclick=()=>{lvTest=hx(crypto.getRandomValues(new Uint8Array(8)));store.set('lv_test',lvTest);$('lvInfo').textContent='neuer Messlauf '+lvTest};
+/* ---------- Logbuch /messlog.txt per XModem über Bluetooth holen, in Stücken (Art 4436) verschlüsselt ans Relay ---------- */
+const XM={SOH:1,STX:2,EOT:4,ACK:6,NAK:21,CAN:24};
+function vint(n){const o=[];n=Number(n);while(n>127){o.push((n&127)|128);n=Math.floor(n/128)}o.push(n);return o}
+function feld(nr,typ,wert){return typ===0?[...vint(nr*8),...vint(wert)]:[...vint(nr*8+2),...vint(wert.length),...wert]}
+let xmKette=Promise.resolve();
+function xmSenden(ctrl,seq=0,buf=null){const x=[...feld(1,0,ctrl)];if(seq)x.push(...feld(2,0,seq));if(buf)x.push(...feld(4,2,buf));
+ const b=new Uint8Array(feld(5,2,x));xmKette=xmKette.catch(()=>{}).then(()=>cTo.writeValue(b));return xmKette}
+function crc16(b){let c=0;for(const x of b){c^=x<<8;for(let i=0;i<8;i++)c=(c&0x8000)?((c<<1)^0x1021)&0xFFFF:(c<<1)&0xFFFF}return c}
+let xmLauf=null;
+function xmStat(t){$('lbStat').textContent=t}
+async function xmEmpfang(x){if(!xmLauf)return;const ctrl=Number(g(x,1)||0),seq=Number(g(x,2)||0),crc=Number(g(x,3)||0),buf=g(x,4)||new Uint8Array();
+ xmLauf.zuletzt=Date.now();
+ try{if(ctrl===XM.SOH||ctrl===XM.STX){
+   if(seq===xmLauf.nr&&crc16(buf)===crc){xmLauf.teile.push(buf.slice());xmLauf.nr++;xmLauf.bytes+=buf.length;
+    if(xmLauf.nr%8===0)xmStat('lese Logbuch … '+xmLauf.bytes+' Bytes');await xmSenden(XM.ACK)}
+   else if(seq<xmLauf.nr)await xmSenden(XM.ACK);else await xmSenden(XM.NAK)}
+  else if(ctrl===XM.EOT){const l=xmLauf;xmLauf=null;await xmSenden(XM.ACK).catch(()=>{});await lbFertig(cat(...l.teile))}
+  else if(ctrl===XM.NAK&&xmLauf.nr===1){xmLauf=null;xmStat('Datei /messlog.txt nicht gefunden')}
+  else if(ctrl===XM.CAN){xmLauf=null;xmStat('T-Beam hat abgebrochen')}}
+ catch(e){xmStat('Fehler: '+e.message);log('Logbuch: '+e.message)}}
+setInterval(()=>{if(!xmLauf||lesend)return;const ruhe=Date.now()-xmLauf.zuletzt;
+ if(ruhe>30000){xmLauf=null;xmStat('keine Antwort vom T-Beam, abgebrochen – nochmal drücken');return}
+ if(ruhe>6000){xmLauf.zuletzt=Date.now()-2600;xmSenden(XM.NAK).catch(()=>{})}
+ if(ruhe>2500)leeren()},1500);
+async function lbFertig(daten){const txt=new TextDecoder().decode(daten);const zeilen=txt.split('\n').filter(z=>z.trim()).length;
+ log('Logbuch gelesen: '+daten.length+' Bytes, '+zeilen+' Zeilen');
+ if(!$('kw').value.trim()){xmStat('gelesen ('+zeilen+' Zeilen), aber Messkennwort fehlt – eintragen und nochmal drücken');return}
+ xmStat('gelesen: '+zeilen+' Zeilen, verschlüssele …');
+ const up=hx(crypto.getRandomValues(new Uint8Array(6))),st=[];for(let i=0;i<txt.length;i+=1500)st.push(txt.slice(i,i+1500));
+ const ab=String(Math.floor(Date.now()/1000)+7*86400);
+ for(let i=0;i<st.length;i++)lvQ.push(await ereignis(4436,[['test',lvTest],['datei','messlog'],['up',up],['teil',String(i+1),String(st.length)],['expiration',ab]],await verschl(st[i])));
+ lvMerk();xmStat(zeilen+' Zeilen in '+st.length+' Stücken unterwegs ans Relay (Zähler: gesendet / wartet)');
+ if(lvWs&&lvWs.readyState===1)lvSchicken();else lvVerbinden()}
+$('lbGo').onclick=async()=>{if(!cTo||!dev?.gatt.connected){xmStat('Erst oben den T-Beam verbinden');return}
+ if(xmLauf){xmStat('läuft schon …');return}
+ xmLauf={nr:1,teile:[],bytes:0,zuletzt:Date.now()};xmStat('fordere Logbuch an …');
+ try{await xmSenden(XM.STX,0,te.encode('/messlog.txt'))}catch(e){xmLauf=null;xmStat('Fehler: '+e.message)}};
 setInterval(lvSchicken,15000);lvZeig();if(lvAn)lvVerbinden();
 $('lvInfo').textContent='Messlauf '+lvTest+' · Schlüssel '+lvPk.slice(0,12)+'…';
 $('bGo').onclick=verbinden;
