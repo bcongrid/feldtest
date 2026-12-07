@@ -151,10 +151,16 @@ function paket(p){const von=g(p,1)?.u>>>0,d=g(p,4);if(!d)return;const dd=pb(d);c
 async function verbinden(){
  if(!navigator.bluetooth){bstat('kein Web Bluetooth','bad');return}
  try{bstat('suche …');dev=await navigator.bluetooth.requestDevice({filters:[{services:[SVC]}]});
-  dev.addEventListener('gattserverdisconnected',()=>{bstat('getrennt – verbinde neu …','warn');log('BLE getrennt');if(!absicht)setTimeout(()=>anmelden().catch(e=>{bstat('getrennt','bad');log('BLE neu: '+e.message)}),3000)});
-  absicht=false;await anmelden();
+  dev.removeEventListener('gattserverdisconnected',getrennt);dev.addEventListener('gattserverdisconnected',getrennt); /* nur ein Waechter, auch nach erneutem Verbinden */
+  absicht=false;if(!dev.gatt.connected)await anmelden();else bstat('verbunden','ok');
  }catch(e){bstat('Fehler','bad');log('BLE: '+e.message)}}
+let verbindet=false,neuT=0;
+function getrennt(){bstat('getrennt – verbinde neu …','warn');log('BLE getrennt');
+ if(!absicht&&!neuT)neuT=setTimeout(()=>{neuT=0;anmelden().catch(e=>{bstat('getrennt','bad');log('BLE neu: '+e.message);getrennt()})},3000)}
 async function anmelden(){
+  if(verbindet)return;verbindet=true;lesend=false;
+  try{await anmelden2()}finally{verbindet=false}}
+async function anmelden2(){
   const srv=await dev.gatt.connect();const s=await srv.getPrimaryService(SVC);
   cTo=await s.getCharacteristic(TO);cFrom=await s.getCharacteristic(FROM);cNum=await s.getCharacteristic(NUM);
   const id=69420; /* nur Config, ohne Knotenliste (schont den Heap) */ const want=[0x18];let x=id;while(x>127){want.push((x&127)|128);x>>>=7}want.push(x);
@@ -163,7 +169,7 @@ async function anmelden(){
   bstat('verbunden','ok');log('BLE verbunden: '+(dev.name||'?'));await leeren();
 }
 $('bGo').onclick=verbinden;
-$('bOff').onclick=()=>{absicht=true;try{dev?.gatt.disconnect()}catch(e){}};
+$('bOff').onclick=()=>{absicht=true;clearTimeout(neuT);neuT=0;try{dev?.gatt.disconnect()}catch(e){}};
 setInterval(()=>{if(aZeit)$('aAge').textContent=Math.round((Date.now()-aZeit)/1000)+' s'},1000);
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
 }
