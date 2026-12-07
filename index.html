@@ -130,7 +130,7 @@ const hex=n=>'!'+(n>>>0).toString(16).padStart(8,'0');
 
 /* ---------- T-Beam über BLE (Meshtastic) ---------- */
 const SVC='6ba1b218-15a8-461f-9fa8-5dcae273eafd',TO='f75c76d2-129e-4dad-a1dd-7866124401e7',FROM='2c55e69e-4993-11ed-b878-0242ac120002',NUM='ed9da18c-a800-4f66-a670-aa7547e34453';
-let dev=null,cTo,cFrom,cNum,meinNode=0,lesend=false,aZahl=0,aZeit=0;
+let absicht=false,dev=null,cTo,cFrom,cNum,meinNode=0,lesend=false,aZahl=0,aZeit=0;
 function bstat(t,c){const e=$('bStat');e.textContent=t;e.className='big '+(c||'')}
 async function leeren(){if(lesend||!cFrom)return;lesend=true;
  try{for(let k=0;k<200;k++){const v=await cFrom.readValue();if(!v.byteLength)break;fromRadio(new Uint8Array(v.buffer))}}catch(e){log('BLE lesen: '+e.message)}
@@ -151,16 +151,19 @@ function paket(p){const von=g(p,1)?.u>>>0,d=g(p,4);if(!d)return;const dd=pb(d);c
 async function verbinden(){
  if(!navigator.bluetooth){bstat('kein Web Bluetooth','bad');return}
  try{bstat('suche …');dev=await navigator.bluetooth.requestDevice({filters:[{services:[SVC]}]});
-  dev.addEventListener('gattserverdisconnected',()=>{bstat('getrennt','warn');log('BLE getrennt')});
+  dev.addEventListener('gattserverdisconnected',()=>{bstat('getrennt – verbinde neu …','warn');log('BLE getrennt');if(!absicht)setTimeout(()=>anmelden().catch(e=>{bstat('getrennt','bad');log('BLE neu: '+e.message)}),3000)});
+  absicht=false;await anmelden();
+ }catch(e){bstat('Fehler','bad');log('BLE: '+e.message)}}
+async function anmelden(){
   const srv=await dev.gatt.connect();const s=await srv.getPrimaryService(SVC);
   cTo=await s.getCharacteristic(TO);cFrom=await s.getCharacteristic(FROM);cNum=await s.getCharacteristic(NUM);
-  const id=(Math.random()*0xffffffff)>>>0;const want=[0x18];let x=id;while(x>127){want.push((x&127)|128);x>>>=7}want.push(x);
+  const id=69420; /* nur Config, ohne Knotenliste (schont den Heap) */ const want=[0x18];let x=id;while(x>127){want.push((x&127)|128);x>>>=7}want.push(x);
   await cTo.writeValue(new Uint8Array(want));
   await cNum.startNotifications();cNum.addEventListener('characteristicvaluechanged',leeren);
   bstat('verbunden','ok');log('BLE verbunden: '+(dev.name||'?'));await leeren();
- }catch(e){bstat('Fehler','bad');log('BLE: '+e.message)}}
+}
 $('bGo').onclick=verbinden;
-$('bOff').onclick=()=>{try{dev?.gatt.disconnect()}catch(e){}};
+$('bOff').onclick=()=>{absicht=true;try{dev?.gatt.disconnect()}catch(e){}};
 setInterval(()=>{if(aZeit)$('aAge').textContent=Math.round((Date.now()-aZeit)/1000)+' s'},1000);
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
 }
