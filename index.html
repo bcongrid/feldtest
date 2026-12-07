@@ -67,6 +67,20 @@ pre{white-space:pre-wrap;word-break:break-word;font:12px/1.35 ui-monospace,monos
  <div class="box"><div class="mut">Eigene Messzeile (T-Beam)</div>
   <div id="mTxt" style="font:14px ui-monospace,monospace;word-break:break-all">–</div>
   <div class="mut" id="mPos" style="margin-top:6px"></div>
+  <div class="grid" style="margin-top:8px">
+   <div><span class="mut">zuletzt gesendet</span><b id="mVor">–</b></div>
+   <div><span class="mut">GPS</span><b id="mFix">–</b></div>
+  </div>
+ </div>
+ <div class="box"><div class="mut">Live ans Relay (Adresse aus dem Reiter Relay, Koordinaten verschlüsselt)</div>
+  <label class="mut" for="kw">Messkennwort</label>
+  <input id="kw" type="password" autocomplete="off" spellcheck="false" placeholder="kommt per Link (#k=…) oder hier eintragen">
+  <div class="row"><button id="lvGo">Weitergabe an</button><button id="lvNeu">Neuer Messlauf</button></div>
+  <div class="grid">
+   <div><span class="mut">Relay</span><b id="lvStat">aus</b></div>
+   <div><span class="mut">gesendet / wartet</span><b id="lvZahl">0 / 0</b></div>
+  </div>
+  <div class="mut" id="lvInfo" style="margin-top:6px"></div>
  </div>
  <div class="mut">Braucht Chrome auf Android (Web Bluetooth). Bluetooth am T-Beam muss an sein.</div>
 </section>
@@ -142,6 +156,7 @@ function fromRadio(b){const f=pb(b);
 function paket(p){const von=g(p,1)?.u>>>0,d=g(p,4);if(!d)return;const dd=pb(d);const port=Number(g(dd,1)||0),pl=g(dd,2)||new Uint8Array();
  const snr=g(p,8)?.f,rssi=i32(g(p,12));
  if(port===256||port===1){const t=new TextDecoder().decode(pl);
+  if(port===256&&t.startsWith('T ')){eigeneZeile(t);log('Mess '+t.slice(2));return}
   if(von===meinNode||t.startsWith('M ')){$('mTxt').textContent=t;log('Mess '+t)}
   else{aZahl++;aZeit=Date.now();$('aCnt').textContent=aZahl;$('aSnr').textContent=snr!==undefined?snr.toFixed(1)+' dB':'–';$('aRssi').textContent=rssi!==undefined?rssi+' dBm':'–';$('aTxt').textContent=hex(von)+': '+t.slice(0,80);
    log('Antw '+hex(von)+' snr '+(snr??'–')+' rssi '+(rssi??'–')+' '+t.slice(0,80))}}
@@ -168,6 +183,65 @@ async function anmelden2(){
   await cNum.startNotifications();cNum.addEventListener('characteristicvaluechanged',leeren);
   bstat('verbunden','ok');log('BLE verbunden: '+(dev.name||'?'));await leeren();
 }
+/* ---------- Live ans Relay: Art 4436 (Testprotokoll), Koordinaten AES-GCM mit Messkennwort ---------- */
+const FP=2n**256n-2n**32n-977n,FN=0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141n;
+const FG=[0x79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798n,0x483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10D4B8n];
+const md=(a,m=FP)=>((a%m)+m)%m;
+function inv(a,m=FP){let x0=1n,x1=0n,r0=md(a,m),r1=m;while(r1){const q=r0/r1;[r0,r1]=[r1,r0-q*r1];[x0,x1]=[x1,x0-q*x1]}return md(x0,m)}
+function padd(p,q){if(!p)return q;if(!q)return p;let l;
+ if(p[0]===q[0]){if(md(p[1]+q[1])===0n)return null;l=md(3n*p[0]*p[0]*inv(2n*p[1]))}else l=md((q[1]-p[1])*inv(q[0]-p[0]));
+ const x=md(l*l-p[0]-q[0]);return [x,md(l*(p[0]-x)-p[1])]}
+function pmul(k,p=FG){let r=null;while(k>0n){if(k&1n)r=padd(r,p);p=padd(p,p);k>>=1n}return r}
+const hx=b=>[...b].map(x=>x.toString(16).padStart(2,'0')).join('');
+const b2n=b=>BigInt('0x'+hx(b));
+const n2b=n=>Uint8Array.from(n.toString(16).padStart(64,'0').match(/../g),x=>parseInt(x,16));
+const cat=(...a)=>{const o=new Uint8Array(a.reduce((s,x)=>s+x.length,0));let i=0;for(const x of a){o.set(x,i);i+=x.length}return o};
+const sha=async b=>new Uint8Array(await crypto.subtle.digest('SHA-256',b));
+const te=new TextEncoder();
+async function th(tag,...m){const t=await sha(te.encode(tag));return sha(cat(t,t,...m))}
+async function schnorr(msg,sk){const d0=b2n(sk),Pp=pmul(d0),d=Pp[1]&1n?FN-d0:d0,px=n2b(Pp[0]);
+ const ah=await th('BIP0340/aux',crypto.getRandomValues(new Uint8Array(32)));const t=n2b(d).map((x,i)=>x^ah[i]);
+ const k0=md(b2n(await th('BIP0340/nonce',t,px,msg)),FN);const R=pmul(k0),k=R[1]&1n?FN-k0:k0;
+ const e=md(b2n(await th('BIP0340/challenge',n2b(R[0]),px,msg)),FN);return hx(cat(n2b(R[0]),n2b(md(k+e*d,FN))))}
+let lvSkHex=store.get('lv_sk','');
+if(!/^[0-9a-f]{64}$/.test(lvSkHex)){let s;do{s=crypto.getRandomValues(new Uint8Array(32))}while(b2n(s)===0n||b2n(s)>=FN);lvSkHex=hx(s);store.set('lv_sk',lvSkHex)}
+const lvSk=Uint8Array.from(lvSkHex.match(/../g),x=>parseInt(x,16)),lvPk=hx(n2b(pmul(b2n(lvSk))[0]));
+async function ereignis(kind,tags,content){const ca=Math.floor(Date.now()/1000);
+ const id=await sha(te.encode(JSON.stringify([0,lvPk,ca,kind,tags,content])));
+ return {id:hx(id),pubkey:lvPk,created_at:ca,kind,tags,content,sig:await schnorr(id,lvSk)}}
+async function verschl(text){const key=await crypto.subtle.importKey('raw',await sha(te.encode('bcon-feldtest:'+$('kw').value.trim())),'AES-GCM',false,['encrypt']);
+ const iv=crypto.getRandomValues(new Uint8Array(12));const ct=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv},key,te.encode(text)));
+ return 'g1:'+btoa(String.fromCharCode(...cat(iv,ct)))}
+const hk=location.hash.match(/k=([^&]+)/);if(hk){store.set('lv_kw',decodeURIComponent(hk[1]));history.replaceState(null,'',location.pathname)}
+$('kw').value=store.get('lv_kw','');$('kw').onchange=()=>store.set('lv_kw',$('kw').value.trim());
+let lvTest=store.get('lv_test','');if(!/^[0-9a-f]{16}$/.test(lvTest)){lvTest=hx(crypto.getRandomValues(new Uint8Array(8)));store.set('lv_test',lvTest)}
+let lvAn=store.get('lv_an','0')==='1',lvWs=null,lvOk=0,lvQ=[];try{lvQ=JSON.parse(store.get('lv_q','[]'))}catch(e){}
+function lvMerk(){store.set('lv_q',JSON.stringify(lvQ));$('lvZahl').textContent=lvOk+' / '+lvQ.length}
+function lvZeig(){lvMerk();$('lvGo').textContent=lvAn?'Weitergabe aus':'Weitergabe an';$('lvGo').classList.toggle('sel',lvAn);if(!lvAn)$('lvStat').textContent='aus'}
+function lvSchicken(){if(lvWs&&lvWs.readyState===1)for(const e of lvQ.slice(0,40))lvWs.send(JSON.stringify(['EVENT',e]))}
+function lvVerbinden(){if(!lvAn||lvWs)return;const url=$('url').value.trim();
+ if(!/^wss:\/\//.test(url)){$('lvStat').textContent='wss fehlt';$('lvInfo').textContent='Im Reiter Relay eine wss://-Adresse eintragen';return}
+ $('lvStat').textContent='verbinde …';const w=new WebSocket(url);lvWs=w;
+ w.onopen=()=>{$('lvStat').textContent='verbunden';$('lvStat').className='ok';lvSchicken()};
+ w.onmessage=async m=>{let d;try{d=JSON.parse(m.data)}catch(e){return}
+  if(d[0]==='AUTH'&&typeof d[1]==='string'){const a=await ereignis(22242,[['relay',url],['challenge',d[1]]],'');w.send(JSON.stringify(['AUTH',a]))}
+  else if(d[0]==='OK'){const i=lvQ.findIndex(e=>e.id===d[1]);if(i<0)return;const msg=d[3]||'';
+   if(d[2]){lvQ.splice(i,1);lvOk++}else if(/^(invalid|blocked|restricted)/.test(msg)){lvQ.splice(i,1);$('lvInfo').textContent='Relay lehnt ab: '+msg;log('Live abgelehnt: '+msg)}
+   else if(/^auth-required/.test(msg))setTimeout(lvSchicken,2000);
+   lvMerk()}};
+ w.onclose=()=>{lvWs=null;$('lvStat').className='';$('lvStat').textContent=lvAn?'getrennt, neu in 10 s':'aus';if(lvAn)setTimeout(lvVerbinden,10000)};
+ w.onerror=()=>{try{w.close()}catch(e){}}}
+async function eigeneZeile(t){const f=t.split(' ');const ts=+f[1],nr=(f[4]||'').replace(/^n/,''),lat=+f[5],sat=+f[9];
+ $('mTxt').textContent=t.slice(t.indexOf('M '));$('mVor').textContent=new Date(ts*1000).toLocaleTimeString('de-DE');
+ $('mFix').textContent=lat?sat+' Sat':'kein Fix';$('mFix').className=lat?'ok':'bad';
+ if(!lvAn)return;if(!$('kw').value.trim()){$('lvInfo').textContent='Messkennwort fehlt';return}
+ try{const ev=await ereignis(4436,[['test',lvTest],['teil',nr,'0'],['expiration',String(ts+7*86400)]],await verschl(t));
+  lvQ.push(ev);if(lvQ.length>2000)lvQ.shift();lvMerk();
+  if(lvWs&&lvWs.readyState===1)lvWs.send(JSON.stringify(['EVENT',ev]));else lvVerbinden()}catch(e){log('Live: '+e.message)}}
+$('lvGo').onclick=()=>{lvAn=!lvAn;store.set('lv_an',lvAn?'1':'0');lvZeig();if(lvAn)lvVerbinden();else try{lvWs?.close()}catch(e){}};
+$('lvNeu').onclick=()=>{lvTest=hx(crypto.getRandomValues(new Uint8Array(8)));store.set('lv_test',lvTest);$('lvInfo').textContent='neuer Messlauf '+lvTest};
+setInterval(lvSchicken,15000);lvZeig();if(lvAn)lvVerbinden();
+$('lvInfo').textContent='Messlauf '+lvTest+' · Schlüssel '+lvPk.slice(0,12)+'…';
 $('bGo').onclick=verbinden;
 $('bOff').onclick=()=>{absicht=true;clearTimeout(neuT);neuT=0;try{dev?.gatt.disconnect()}catch(e){}};
 setInterval(()=>{if(aZeit)$('aAge').textContent=Math.round((Date.now()-aZeit)/1000)+' s'},1000);
